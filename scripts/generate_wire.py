@@ -1,5 +1,6 @@
 """Regenera o módulo wire Protocol Buffers versionado no repositório."""
 
+from importlib.resources import files
 from pathlib import Path
 
 from grpc_tools import protoc
@@ -12,6 +13,7 @@ def main() -> int:
         [
             "grpc_tools.protoc",
             f"--proto_path={wire_dir}",
+            f"--proto_path={files('grpc_tools') / '_proto'}",
             f"--python_out={wire_dir}",
             str(wire_dir / "wire.proto"),
         ]

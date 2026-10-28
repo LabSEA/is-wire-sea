@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "is-wire-sea"
-version = "2.0.2"
+version = "3.0.0"
 description = "Camada de suporte AMQP em Python para a arquitetura IS"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -63,13 +63,14 @@ include-package-data = true
 where = ["src"]
 
 [tool.setuptools.package-data]
+is_wire = ["py.typed"]
 "is_wire.core.wire" = ["wire.proto"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers"
 markers = [
-  "integration: requires a RabbitMQ broker",
+  "integration: requires network access and, for AMQP tests, a RabbitMQ broker",
 ]
 
 [tool.coverage.run]

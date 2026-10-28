@@ -2,6 +2,7 @@ from is_wire.core.channel import Channel
 from is_wire.core.logger import Logger
 from is_wire.core.message import Message
 from is_wire.core.subscription import StreamSubscription, Subscription
+from is_wire.core.tracing.commtrace import CommTraceClient
 from is_wire.core.tracing.tracer import Tracer
 from is_wire.core.tracing.zipkin import ZipkinTracing
 from is_wire.core.utils import new_uuid, now
@@ -21,4 +22,5 @@ __all__ = [
     "ContentType",
     "Tracer",
     "ZipkinTracing",
+    "CommTraceClient",
 ]

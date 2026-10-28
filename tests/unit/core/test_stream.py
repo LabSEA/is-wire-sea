@@ -23,6 +23,7 @@ def _drain_until(channel, predicate, timeout=1.0):
         channel.connection.drain_events(timeout)
 
 
+@pytest.mark.integration
 def test_stream_requires_a_group():
     channel = Channel(uri=URI)
     with pytest.raises(ValueError):
@@ -30,6 +31,7 @@ def test_stream_requires_a_group():
     channel.close()
 
 
+@pytest.mark.integration
 def test_publish_stream_does_not_mutate_message_timeout():
     channel = Channel(uri=URI)
     topic = _name("stream-publish")
@@ -49,6 +51,7 @@ def test_publish_stream_does_not_mutate_message_timeout():
     channel.close()
 
 
+@pytest.mark.integration
 def test_stream_keeps_only_the_latest_pending_frame():
     channel = Channel(uri=URI)
     topic = _name("stream-latest")
@@ -75,6 +78,7 @@ def test_stream_keeps_only_the_latest_pending_frame():
     channel.close()
 
 
+@pytest.mark.integration
 def test_same_group_load_balances_without_duplicate_delivery():
     channel = Channel(uri=URI)
     topic = _name("stream-workers")
@@ -102,6 +106,7 @@ def test_same_group_load_balances_without_duplicate_delivery():
     channel.close()
 
 
+@pytest.mark.integration
 def test_different_groups_receive_independent_copies():
     channel = Channel(uri=URI)
     topic = _name("stream-fanout")
@@ -122,6 +127,7 @@ def test_different_groups_receive_independent_copies():
     channel.close()
 
 
+@pytest.mark.integration
 def test_stream_callback_error_is_not_requeued():
     channel = Channel(uri=URI)
     topic = _name("stream-error")
@@ -140,6 +146,7 @@ def test_stream_callback_error_is_not_requeued():
     channel.close()
 
 
+@pytest.mark.integration
 def test_stream_shutdown_rejects_a_callback_that_exceeds_grace_period(monkeypatch):
     monkeypatch.setattr(subscription_module, "STREAM_SHUTDOWN_TIMEOUT_SECONDS", 0.05)
     channel = Channel(uri=URI)

@@ -1,0 +1,4 @@
+include AGENTS.md CHANGELOG.md COMPATIBILITY.md MIGRATION.md PUBLISHING.md
+include uv.lock
+recursive-include tests *.py *.json *.bin
+recursive-include scripts *.py

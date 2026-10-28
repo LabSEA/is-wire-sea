@@ -1,6 +1,9 @@
 from datetime import datetime
+from math import isfinite
+from typing import TypeVar, overload
 
 from google.protobuf import json_format as pb
+from google.protobuf.message import Message as ProtobufMessage
 from google.protobuf.struct_pb2 import Struct
 
 from .subscription import Subscription
@@ -8,6 +11,8 @@ from .tracing.propagation import TextFormatPropagator
 from .utils import assert_type, new_uuid, now
 from .wire.content_type import ContentType
 from .wire.status import Status
+
+ProtobufT = TypeVar("ProtobufT", bound=ProtobufMessage)
 
 
 def _message_to_json(obj):
@@ -40,11 +45,16 @@ def _message_to_dict(obj):
 
 class Message:
 
-    def __init__(self, content=None, reply_to=None, content_type=None):
+    def __init__(
+        self,
+        content: bytes | ProtobufMessage | dict | None = None,
+        reply_to: str | Subscription | None = None,
+        content_type: ContentType | None = None,
+    ) -> None:
         """Cria uma nova mensagem.
 
         Args:
-            content (str or object): define o corpo da mensagem. Se um objeto
+            content (bytes, dict or Protobuf message): define o corpo da mensagem. Se um objeto
                 for fornecido, ele será empacotado usando content_type.
             content_type (ContentType): descreve como o conteúdo será serializado.
             reply_to (str or Subscription): indica para onde a resposta deve ser enviada.
@@ -222,12 +232,12 @@ class Message:
     # corpo
 
     @property
-    def body(self):
+    def body(self) -> bytes:
         """bytes: Conteúdo bruto da mensagem."""
         return self._body
 
     @body.setter
-    def body(self, value):
+    def body(self, value: bytes) -> None:
         assert_type(value, bytes, "body")
         self._body = value
 
@@ -292,7 +302,7 @@ class Message:
     @timeout.setter
     def timeout(self, seconds):
         assert_type(seconds, (float, int), "timeout")
-        if seconds < 0:
+        if not isfinite(seconds) or seconds < 0:
             raise ValueError("timeout must be greater than or equal to zero")
         self._timeout = seconds
 
@@ -340,7 +350,7 @@ class Message:
     def acknowledgeable(self):
         return self._acknowledgeable and not self._settled
 
-    def ack(self):
+    def ack(self) -> bool:
         """Confirma esta entrega quando a confirmação manual está habilitada."""
         if not self.acknowledgeable:
             return False
@@ -348,7 +358,7 @@ class Message:
         self._settled = True
         return True
 
-    def reject(self, requeue=False):
+    def reject(self, requeue: bool = False) -> bool:
         """Rejeita esta entrega, opcionalmente pedindo ao RabbitMQ que a reencaminhe à fila."""
         if not self.acknowledgeable:
             return False
@@ -358,7 +368,7 @@ class Message:
 
     # empacotamento / desempacotamento
 
-    def pack(self, obj):
+    def pack(self, obj: ProtobufMessage | dict) -> None:
         """Serializa o objeto usando o content_type especificado da mensagem.
 
         Se a mensagem não tiver content_type, o formato Protobuf será usado.
@@ -370,6 +380,8 @@ class Message:
 
         if isDict:
             obj = pb.ParseDict(obj, Struct())
+        if not isinstance(obj, ProtobufMessage):
+            raise TypeError("obj must be a Protobuf message or dictionary")
 
         if not self.has_content_type():
             # Por padrão, dicionários são serializados como JSON.
@@ -386,12 +398,18 @@ class Message:
             # MessageToJson retorna str no Python 2 e no Python 3.
             packed = _message_to_json(obj)
             if not isinstance(packed, bytes):
-                self.body = packed.encode('latin')
+                self.body = packed.encode('utf-8')
             else:
                 self.body = packed
         else:
             raise NotImplementedError(
                 f"Serialization to '{self.content_type.name}' type not implemented")
+
+    @overload
+    def unpack(self, schema: type[ProtobufT]) -> ProtobufT: ...
+
+    @overload
+    def unpack(self, schema: type[dict] = dict) -> dict: ...
 
     def unpack(self, schema=dict):
         """Desserializa o conteúdo usando o schema fornecido.
@@ -406,6 +424,8 @@ class Message:
         isDict = schema is dict
         if isDict:
             schema = Struct
+        if not isinstance(schema, type) or not issubclass(schema, ProtobufMessage):
+            raise TypeError("schema must be a Protobuf message class or dict")
 
         obj = schema()
         if not self.has_content_type():

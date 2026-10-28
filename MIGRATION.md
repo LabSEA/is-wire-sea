@@ -1,4 +1,22 @@
-# Migrando para is-wire-sea 2.0
+# Migrando para is-wire-sea 3.0
+
+## Atualizando da série 2.x
+
+A versão 3.0 torna explícita a remoção de bindings de filas compartilhadas.
+Substitua `subscription.unsubscribe(topic)` por
+`subscription.unsubscribe(topic, shared_queue=True)` somente quando todas as
+réplicas devem deixar de receber o tópico e houver coordenação entre processos.
+Para encerrar apenas o consumidor local, use `subscription.close()`. Filas
+anônimas continuam aceitando `unsubscribe(topic)` sem opções adicionais.
+
+O formato wire, os imports `is_wire`, os schemas e os nomes das métricas
+permanecem compatíveis com a série 2.x. `CommTraceClient` é adicional e
+desativado por padrão; consulte o README para ativar seu envio JSON/UDP.
+Envelopes AMQP inválidos passam a ser rejeitados sem requeue em entregas
+manuais, e o consumo continua até receber uma mensagem válida ou expirar o prazo.
+
+As seções abaixo também documentam as mudanças históricas necessárias para
+aplicações que ainda usam o `is-wire` original ou a série 1.x.
 
 ## Pacote Python
 
@@ -9,6 +27,67 @@ ou superior.
 A compatibilidade com OpenCensus e `AsyncTransport` foi removida na 2.0. As aplicações devem usar
 OpenTelemetry por meio de `is-wire-sea[tracing]` ou a integração Zipkin agrupada por meio de
 `is-wire-sea[zipkin]`.
+
+## AsyncTransport e tracing
+
+No [upstream consultado](https://github.com/labviros/is-wire-py/tree/d83d8d7cb3904eaa2de240c47d5eaca467c81845),
+`AsyncTransport` era apenas uma
+[reexportação do OpenCensus](https://github.com/labviros/is-wire-py/blob/d83d8d7cb3904eaa2de240c47d5eaca467c81845/src/is_wire/core/__init__.py).
+Ele enviava spans do exportador Zipkin em segundo plano. A remoção foi registrada
+na versão 2.0, junto com o adaptador OpenCensus e o extra `legacy-tracing`.
+
+Na implementação atual, `ZipkinTracing` cria um provider OpenTelemetry
+compartilhado com `BatchSpanProcessor`, que agrupa e exporta spans em segundo
+plano. Crie uma instância por processo e compartilhe-a entre os tracers e o
+interceptor. O construtor genérico `Tracer(exporter=...)` usa
+`SimpleSpanProcessor`; para exportação agrupada ao Zipkin, use a integração
+abaixo.
+
+```python
+from is_wire.core import ZipkinTracing
+from is_wire.rpc import TracingInterceptor
+
+with ZipkinTracing(
+    service_name="camera-gateway",
+    endpoint="http://zipkin:9411/api/v2/spans",
+    sample_ratio=0.1,
+) as tracing:
+    tracer = tracing.tracer()
+    provider.add_interceptor(TracingInterceptor(tracing=tracing))
+    # Execute o serviço aqui, durante a vida do provider de tracing.
+    provider.run()
+```
+
+Instale o extra `zipkin` antes de executar esse exemplo. `provider` representa o
+`ServiceProvider` configurado pela aplicação. O encerramento do context manager
+libera o provider de tracing. Exportadores e objetos `SpanContext` do OpenCensus
+precisam ser substituídos; receber um trace B3 antigo continua suportado.
+
+## Outras diferenças em relação ao upstream
+
+Esta comparação usa o commit `d83d8d7` do upstream; os fixtures wire deste
+repositório têm como baseline a versão `is-wire` 1.2.1.
+
+| Componente anterior | Situação em is-wire-sea |
+| --- | --- |
+| Distribuição `is-wire` | Substituída por `is-wire-sea`; imports `is_wire` preservados. |
+| Python 2.7/3.5 na matriz de testes | Runtime mínimo Python 3.10; matriz atual 3.10–3.14. |
+| `six` e `enum34` | Código de compatibilidade antigo removido; uso da biblioteca padrão. |
+| AMQP 2.4.2 e Protobuf 3.6.0 fixados | py-amqp 5.x e Protobuf 5–7, conforme `pyproject.toml`. |
+| OpenCensus e seu `ZipkinExporter` | Substituídos por OpenTelemetry e extras `tracing`/`zipkin`. |
+| Monkey patches para gerar traces de 64 bits | Removidos; novos traces de 128 bits e leitura de B3 de 64/128 bits. |
+| Objetos internos OpenCensus em `Tracer.tracer` e spans | Fachada de compatibilidade; APIs específicas do OpenCensus exigem adaptação. |
+| `rpc_duration_total` | Substituída pelo histograma `is_wire_rpc_duration_seconds`. |
+| `rpc_count_total` | Substituída por `is_wire_rpc_requests_total`; atualize dashboards e alertas. |
+| Filas transitórias não exclusivas para todas as assinaturas | Anônimas exclusivas; nomeadas duráveis compartilhadas com expiração. |
+| RPC com auto-ack | Ack manual e prefetch limitado; possibilidade de reentrega. |
+| Buffer interno `Channel.amqp_message` | Substituído por buffers por assinatura; use `consume()`. |
+| `setup.py`, Travis CI, AppVeyor e Flake8 | Configuração em `pyproject.toml`, GitHub Actions e Ruff. |
+
+As APIs centrais de pub/sub, mensagens, request/reply, status, JSON/Protobuf e
+interceptors continuam disponíveis. O formato binário e as propriedades AMQP
+existentes são cobertos por fixtures. `Channel` continua síncrono; a exportação
+de traces em segundo plano não implica uma API AMQP baseada em `asyncio`.
 
 ## Filas
 
@@ -22,6 +101,13 @@ Mantenha `Subscription` para configurações/eventos em que todo assinante preci
 Altere consumidores de imagens em tempo real para `StreamSubscription` e atribua um grupo
 estável por etapa de processamento. Todas as réplicas de uma etapa devem usar exatamente o
 mesmo grupo.
+
+Bindings pertencem à fila, portanto `unsubscribe(topic)` em fila nomeada agora
+exige `shared_queue=True`. Essa opção declara a intenção de remover o binding
+de todas as réplicas e atualiza os registros das assinaturas na mesma conexão.
+Processos em outras conexões precisam coordenar também sua configuração e
+restauração após reconexão. Para parar apenas uma réplica, use `close()`; para
+uma etapa com outro conjunto de tópicos, use outro grupo/fila.
 
 ## Broker
 

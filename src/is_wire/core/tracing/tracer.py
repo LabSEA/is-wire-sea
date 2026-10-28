@@ -1,5 +1,7 @@
 import contextlib
 import secrets
+from contextvars import ContextVar
+from importlib.metadata import PackageNotFoundError, version
 from types import SimpleNamespace
 
 from opentelemetry import trace
@@ -14,6 +16,11 @@ from opentelemetry.trace import (
 from .propagation import TracingContext
 
 try:
+    PACKAGE_VERSION = version("is-wire-sea")
+except PackageNotFoundError:
+    PACKAGE_VERSION = None
+
+try:
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 except ImportError:  # O SDK fica intencionalmente na dependência opcional de tracing.
@@ -22,7 +29,7 @@ except ImportError:  # O SDK fica intencionalmente na dependência opcional de t
 
 
 class _SpanAdapter:
-    def __init__(self, span=None, trace_id=None, span_id=None):
+    def __init__(self, span=None, trace_id=None, span_id=None, sampled=True):
         self._span = span
         if span is not None:
             context = span.get_span_context()
@@ -31,6 +38,7 @@ class _SpanAdapter:
         self.context_tracer = SimpleNamespace(trace_id=trace_id)
         self.span_id = span_id
         self._attributes = {}
+        self._sampled = sampled
 
     def get_span_context(self):
         if self._span is not None:
@@ -39,7 +47,7 @@ class _SpanAdapter:
             trace_id=int(self.context_tracer.trace_id, 16),
             span_id=int(self.span_id, 16),
             is_remote=False,
-            trace_flags=TraceFlags(TraceFlags.SAMPLED),
+            trace_flags=TraceFlags(TraceFlags.SAMPLED if self._sampled else 0),
             trace_state=TraceState(),
         )
 
@@ -74,56 +82,74 @@ class Tracer:
         if exporter is not None and provider is not None:
             raise ValueError("exporter and provider are mutually exclusive")
         self._parent_context = _otel_parent_context(span_context)
+        self._current_context = ContextVar("is_wire.tracer.current_context", default=None)
         self._active = []
         self._provider = None
         self._owns_provider = False
 
         if provider is not None:
             self._provider = provider
-            self._otel_tracer = provider.get_tracer("is-wire-sea", "2.0.1")
+            self._otel_tracer = provider.get_tracer("is-wire-sea", PACKAGE_VERSION)
         elif TracerProvider is not None:
             self._provider = TracerProvider()
             self._owns_provider = True
             if exporter is not None:
                 self._provider.add_span_processor(SimpleSpanProcessor(exporter))
-            self._otel_tracer = self._provider.get_tracer("is-wire-sea", "2.0.1")
+            self._otel_tracer = self._provider.get_tracer("is-wire-sea", PACKAGE_VERSION)
         else:
             if exporter is not None:
                 raise RuntimeError(
                     "An exporter requires the 'is-wire-sea[tracing]' optional dependency"
                 )
-            self._otel_tracer = trace.get_tracer("is-wire-sea", "2.0.1")
+            self._otel_tracer = trace.get_tracer("is-wire-sea", PACKAGE_VERSION)
         self.tracer = _TracerCompat(self._otel_tracer)
 
     @contextlib.contextmanager
     def span(self, name="span"):
+        parent_context = self._current_context.get() or self._parent_context
         if self._provider is None:
-            adapter = _local_span(self._parent_context)
-            self.tracer.span_context.trace_id = adapter.context_tracer.trace_id
-            yield adapter
+            adapter = _local_span(parent_context)
+            with self._activate_span(adapter):
+                yield adapter
             return
 
-        with self._otel_tracer.start_as_current_span(name, context=self._parent_context) as span:
+        with self._otel_tracer.start_as_current_span(name, context=parent_context) as span:
             adapter = _SpanAdapter(span=span)
-            self.tracer.span_context.trace_id = adapter.context_tracer.trace_id
-            yield adapter
+            with self._activate_span(adapter):
+                yield adapter
+
+    @contextlib.contextmanager
+    def _activate_span(self, adapter):
+        span = adapter._span or NonRecordingSpan(adapter.get_span_context())
+        token = self._current_context.set(set_span_in_context(span))
+        self.tracer.span_context.trace_id = adapter.context_tracer.trace_id
+        try:
+            with trace.use_span(span, record_exception=False, set_status_on_exception=False):
+                yield adapter
+        finally:
+            self._current_context.reset(token)
 
     def start_span(self, name="span"):
+        parent_context = self._current_context.get() or self._parent_context
         if self._provider is None:
-            adapter = _local_span(self._parent_context)
+            adapter = _local_span(parent_context)
         else:
             adapter = _SpanAdapter(
-                span=self._otel_tracer.start_span(name, context=self._parent_context)
+                span=self._otel_tracer.start_span(name, context=parent_context)
             )
-        self.tracer.span_context.trace_id = adapter.context_tracer.trace_id
-        self._active.append(adapter)
+        scope = self._activate_span(adapter)
+        scope.__enter__()
+        self._active.append((adapter, scope))
         return adapter
 
     def end_span(self):
         if not self._active:
             return None
-        span = self._active.pop()
-        span.end()
+        span, scope = self._active.pop()
+        try:
+            span.end()
+        finally:
+            scope.__exit__(None, None, None)
         return span
 
     def shutdown(self):
@@ -132,12 +158,14 @@ class Tracer:
 
 
 def _local_span(parent_context):
-    if parent_context is not None:
-        parent = trace.get_current_span(parent_context).get_span_context()
+    sampled = True
+    parent = trace.get_current_span(parent_context).get_span_context()
+    if parent.is_valid:
         trace_id = f"{parent.trace_id:032x}"
+        sampled = bool(parent.trace_flags & TraceFlags.SAMPLED)
     else:
         trace_id = secrets.token_hex(16)
-    return _SpanAdapter(trace_id=trace_id, span_id=secrets.token_hex(8))
+    return _SpanAdapter(trace_id=trace_id, span_id=secrets.token_hex(8), sampled=sampled)
 
 
 def _otel_parent_context(span_context):

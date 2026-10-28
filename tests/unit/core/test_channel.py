@@ -26,6 +26,7 @@ def _channel_parameters(uri, **overrides):
     return channel._connection_parameters()
 
 
+@pytest.mark.integration
 def test_channel():
     channel = Channel(uri=URI, exchange=EXCHANGE)
     subscription = Subscription(channel)
@@ -63,6 +64,7 @@ def test_channel():
 
 
 @pytest.mark.parametrize("size", [0, 1e4])
+@pytest.mark.integration
 def test_body(size):
     channel = Channel(uri=URI, exchange=EXCHANGE)
 
@@ -83,6 +85,7 @@ def test_body(size):
     channel.close()
 
 
+@pytest.mark.integration
 def test_negative_timeout():
     channel = Channel(uri=URI, exchange=EXCHANGE)
     with pytest.raises(ValueError):
@@ -92,6 +95,7 @@ def test_negative_timeout():
     channel.close()
 
 
+@pytest.mark.integration
 def test_empty_topic():
     channel = Channel(uri=URI, exchange=EXCHANGE)
     message = Message(content="body".encode('latin'))
@@ -114,6 +118,7 @@ def test_empty_topic():
     channel.close()
 
 
+@pytest.mark.integration
 def test_multi_subscription():
     channel = Channel(uri=URI, exchange=EXCHANGE)
     message = Message()
@@ -194,6 +199,7 @@ def test_named_subscription_keeps_queue_name_when_restored(monkeypatch):
 def test_large_stream_payload_warns_but_is_published_without_compression():
     channel = Channel.__new__(Channel)
     channel._exchange = "is"
+    channel._closed = False
     channel._channel = Mock()
     payload = b"x" * (LARGE_STREAM_PAYLOAD + 1)
     message = Message(content=payload)

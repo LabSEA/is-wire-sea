@@ -1,5 +1,35 @@
 # Registro de alterações
 
+## Unreleased
+
+## 3.0.0 — 2026-10-28
+
+- **Mudança incompatível de API:** `unsubscribe()` em filas nomeadas exige
+  `shared_queue=True`; chamadas sem essa opção lançam `RuntimeError` antes de
+  remover o binding compartilhado. Use `close()` para encerrar só uma réplica.
+- Adiciona `CommTraceClient` opcional para relatórios JSON/UDP compatíveis com o
+  is-person-detector, com timestamps em microssegundos e contexto B3 preservado.
+  Oferece envio manual e registro automático com `Channel(commtrace=...)`, sem
+  alterar o tracing padrão; falhas UDP/DNS não interrompem o consumo AMQP.
+- Rejeita envelopes AMQP inválidos sem requeue e continua o consumo de RPC,
+  pub/sub e stream, preservando o deadline e evitando conteúdo sensível nos logs.
+- Sincroniza os tópicos das assinaturas da mesma conexão após remover um binding
+  compartilhado; documenta a coordenação entre réplicas de outros processos.
+- Preserva o contexto ativo de spans aninhados e manuais, com e sem o SDK,
+  restaurando o contexto anterior após encerramento ou exceção.
+- Adiciona orientações em AGENTS.md e detalha a migração do AsyncTransport,
+  das métricas e das demais APIs do upstream.
+- Corrige budgets de reconexão, jitter, heartbeats durante consumo, cleanup após
+  falha parcial e encerramento com timeout; não repete publicações ambíguas.
+- Adiciona close/context manager para subscriptions e impede callbacks abandonados
+  de se acumularem em chamadas repetidas a StreamSubscription.run.
+- Adiciona polling opcional durante callbacks, validação de ranges wire, UTF-8
+  para JSON e erros de schema específicos, preservando os fixtures existentes.
+- Valida contexto B3, preserva sampling sem SDK e obtém a versão de instrumentation
+  dos metadados do pacote. Adiciona typing público inicial e py.typed.
+- Amplia testes de falha e smoke tests de wheels; corrige geração de wire.proto.
+- Inclui testes, fixtures, scripts e documentação de migração no pacote-fonte.
+
 ## 2.0.2
 
 - Recria filas anônimas exclusivas com um nome novo após perda de conexão, evitando

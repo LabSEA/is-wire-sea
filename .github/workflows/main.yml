@@ -6,6 +6,9 @@ on:
     tags: ["v*.*.*"]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -143,6 +146,32 @@ jobs:
       - run: python -m pip install --no-deps is-msgs==1.1.18
       - run: pytest tests/unit/core/test_is_msgs.py
 
+  schema-integration:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        protobuf: ["protobuf>=5.29,<6", "protobuf>=6,<7", "protobuf>=7,<8"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: python -m pip install '.[dev]' 'is-msgs-sea>=1.3.1,<2' '${{ matrix.protobuf }}'
+      - run: pytest tests/unit/core/test_is_msgs.py tests/unit/core/wire/test_wire.py
+
+  codegen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: python -m pip install '.[codegen]'
+      - run: python scripts/generate_wire.py
+      - run: git diff --exit-code
+
   build:
     needs:
       - test
@@ -150,6 +179,8 @@ jobs:
       - minimum-dependencies
       - broker-compatibility
       - optional-compatibility
+      - schema-integration
+      - codegen
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -160,6 +191,12 @@ jobs:
       - run: python -m pip install --upgrade build twine
       - run: python -m build --sdist --wheel --outdir dist/ .
       - run: twine check --strict dist/*
+      - name: Install wheel in a clean environment and test outside the checkout
+        run: |
+          python -m venv "$RUNNER_TEMP/wire-wheel"
+          "$RUNNER_TEMP/wire-wheel/bin/python" -m pip install dist/*.whl pytest
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/wire-wheel/bin/python" -I -m pytest "$GITHUB_WORKSPACE/tests/unit/core/test_message.py" "$GITHUB_WORKSPACE/tests/unit/core/wire/test_wire.py"
       - uses: actions/upload-artifact@v4
         with:
           name: is-wire-sea-distributions

@@ -21,6 +21,7 @@ def my_service(request, context):
     return reply
 
 
+@pytest.mark.integration
 def test_rpc():
     channel = Channel(uri=URI, exchange=EXCHANGE)
     service = ServiceProvider(channel)
@@ -69,6 +70,7 @@ def test_rpc():
     channel.close()
 
 
+@pytest.mark.integration
 def test_serve():
     channel = Channel(uri=URI, exchange=EXCHANGE)
     service = ServiceProvider(channel)
@@ -98,6 +100,7 @@ def test_serve():
     channel.close()
 
 
+@pytest.mark.integration
 def test_delegate():
     channel = Channel(uri=URI, exchange=EXCHANGE)
     service = ServiceProvider(channel)

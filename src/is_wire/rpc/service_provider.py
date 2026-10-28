@@ -1,11 +1,13 @@
 import signal
 import threading
+import time
 import traceback
 from threading import Event
 
 import amqp
 from google.protobuf.json_format import ParseError
 from google.protobuf.message import DecodeError
+from google.protobuf.message import Message as ProtobufMessage
 
 from ..core import Channel, Logger, Status, StatusCode, Subscription
 from ..core.utils import assert_type
@@ -30,6 +32,13 @@ class ServiceProvider:
         Ela será chamada a cada mensagem recebida nesse tópico.
         """
         assert_type(topic, str, "topic")
+        if not topic:
+            raise ValueError("service topic must be non-empty")
+        if not callable(function):
+            raise TypeError("service handler must be callable")
+        for schema in (request_type, reply_type):
+            if not isinstance(schema, type) or not issubclass(schema, ProtobufMessage):
+                raise TypeError("service schemas must be Protobuf message classes")
         if any(topic == s.name for s in self._subscriptions):
             raise RuntimeError(
                 f"Service on topic '{topic}' was already delegated")
@@ -52,9 +61,8 @@ class ServiceProvider:
         serviço. O objeto deve implementar os métodos ``before_call`` e
         ``after_call``.
         """
-        itype = type(interceptor)
-        if not hasattr(itype, "before_call") and \
-           not hasattr(itype, "after_call"):
+        if not callable(getattr(interceptor, "before_call", None)) or \
+           not callable(getattr(interceptor, "after_call", None)):
             raise TypeError("Interceptors must implement the Interceptor"
                             "concept or derive from the Interceptor class")
         self._interceptors_before.append(interceptor.before_call)
@@ -103,7 +111,13 @@ class ServiceProvider:
                     except (amqp.exceptions.RecoverableConnectionError, OSError):
                         # A requisição permanece sem confirmação e o RabbitMQ
                         # a reentregará depois que a conexão for restaurada.
-                        self._channel._reconnect()
+                        try:
+                            self._channel._reconnect(
+                                deadline=time.monotonic() + 1.0,
+                                stop_event=self._stopped,
+                            )
+                        except TimeoutError:
+                            continue
         except KeyboardInterrupt:
             self.stop()
         finally:

@@ -1,21 +1,27 @@
+from __future__ import annotations
+
 import logging
+import math
 import signal
-import socket
 import threading
 import time
 from collections import deque
 from threading import Event, Thread
+from typing import TYPE_CHECKING
 
 import amqp
 
 from .metrics import (
-    MESSAGES_RECEIVED,
-    RECEIVED_BYTES,
     STREAM_CALLBACK_ERRORS,
     STREAM_FRAME_AGE,
     STREAM_PROCESSING,
 )
 from .utils import consumer_id, now
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from .message import Message
 
 QUEUE_EXPIRY_MILLISECONDS = 5 * 60 * 1000
 STREAM_MESSAGE_TTL_MILLISECONDS = 2 * 1000
@@ -23,6 +29,7 @@ STREAM_SHUTDOWN_TIMEOUT_SECONDS = 5.0
 
 
 class Subscription:
+    """Consumer registration with explicit cleanup on its parent's I/O thread."""
     def __init__(
         self,
         channel,
@@ -34,6 +41,8 @@ class Subscription:
         _amqp_channel=None,
     ):
         self._parent = channel
+        self._closed = False
+        self._owns_channel = _amqp_channel is not None
         self._id = consumer_id()
         self._name = self._id if name is None else name
         self._anonymous = name is None
@@ -98,9 +107,13 @@ class Subscription:
         self._deliveries.append(delivery)
         self._parent._delivery_ready(self)
 
-    def subscribe(self, topic):
+    def subscribe(self, topic: str) -> None:
+        if self._closed:
+            raise RuntimeError("Subscription is closed")
         if not isinstance(topic, str) or not topic:
             raise ValueError("topic must be a non-empty string")
+        if topic in self._topics:
+            return
         self._channel.queue_bind(
             queue=self._name,
             exchange=self._exchange,
@@ -108,13 +121,81 @@ class Subscription:
         )
         self._topics.add(topic)
 
-    def unsubscribe(self, topic):
+    def unsubscribe(self, topic: str, *, shared_queue: bool = False) -> None:
+        """Remove a binding; named queues require explicit shared_queue=True.
+
+        A named queue's binding belongs to all its consumers. Coordinate this
+        operation with replicas on other connections, including reconnects.
+        To stop only this consumer, call close() instead.
+        """
+        if self._closed:
+            raise RuntimeError("Subscription is closed")
+        if topic not in self._topics:
+            raise KeyError(topic)
+        if not self._anonymous and not shared_queue:
+            raise RuntimeError(
+                "Unsubscribing a named queue affects every replica; "
+                "pass shared_queue=True for a coordinated queue-wide change, "
+                "or close() to stop only this consumer"
+            )
         self._channel.queue_unbind(
             queue=self._name,
             exchange=self._exchange,
             routing_key=topic,
         )
-        self._topics.remove(topic)
+        # Keep registrations on this connection consistent, so a local restore
+        # cannot silently recreate the binding that was explicitly removed.
+        for subscription in self._parent.subscriptions:
+            if subscription.name == self._name:
+                subscription._topics.discard(topic)
+
+    def _discard_invalid_delivery(self, delivery):
+        if self._auto_ack:
+            return
+        try:
+            delivery.channel.basic_reject(delivery.delivery_info["delivery_tag"], requeue=False)
+        except (amqp.exceptions.ConnectionError, amqp.exceptions.ChannelError, OSError):
+            # Release the prefetch slot through connection cleanup if rejecting
+            # on the original delivery channel failed. Never reuse its tag.
+            self._parent._collect_connection()
+
+    def close(self, *, timeout: float = 5.0) -> None:
+        """Cancel this consumer; keep shared queues and bindings for other consumers.
+
+        Buffered manual deliveries are requeued. Deliveries already returned
+        to the caller remain the caller's responsibility on a shared channel.
+        Call from the thread that owns the parent Channel.
+        """
+        if self._closed:
+            return
+        if not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("close timeout must be finite and non-negative")
+        self._closed = True
+        try:
+            if not self._parent._closed and self._parent.connection is not None:
+                with self._parent.connection.transport.having_timeout(timeout):
+                    self._channel.basic_cancel(self._id)
+                    if self._owns_channel:
+                        self._channel.close()
+                    elif not self._auto_ack:
+                        for delivery in self._deliveries:
+                            self._channel.basic_reject(
+                                delivery.delivery_info["delivery_tag"], requeue=True
+                            )
+        except (amqp.exceptions.ConnectionError, amqp.exceptions.ChannelError, OSError):
+            # If cancellation is ambiguous, drop this connection so a ghost
+            # consumer cannot keep receiving messages after unregistering.
+            self._parent._collect_connection()
+        finally:
+            self._deliveries.clear()
+            self._parent._unregister_subscription(self)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+        return False
 
     @property
     def id(self):
@@ -142,6 +223,8 @@ class StreamSubscription(Subscription):
         self._group = group.strip()
         self._stream_deliveries = deque()
         self._stopped = Event()
+        self._run_lock = threading.Lock()
+        self._callback_thread = None
         super().__init__(
             channel,
             name=f"is-wire.stream.{self._group}",
@@ -173,7 +256,16 @@ class StreamSubscription(Subscription):
     def stop(self):
         self._stopped.set()
 
+    def close(self, *, timeout: float = 5.0) -> None:
+        self.stop()
+        super().close(timeout=timeout)
+        self._stream_deliveries.clear()
+
     def _settle(self, message, *, reject=False):
+        if message._delivery_channel is not self._channel:
+            # Delivery tags belong to the old AMQP channel. Never transfer a
+            # settlement to the restored channel, where that tag may be reused.
+            return
         try:
             if reject:
                 message.reject(requeue=False)
@@ -182,44 +274,59 @@ class StreamSubscription(Subscription):
         except (amqp.exceptions.RecoverableConnectionError, OSError):
             # A confirmação pode não ter chegado ao broker. Não repita a
             # confirmação em um novo canal; deixe o RabbitMQ reentregar.
-            self._parent._reconnect()
+            self._parent._collect_connection()
 
-    def consume(self, timeout=None):
-        from .wire.conversion import WireV1
+    def consume(self, timeout: float | None = None) -> Message | None:
+        if self._closed:
+            raise RuntimeError("Subscription is closed")
 
-        if timeout is not None and timeout < 0:
+        if timeout is not None and (not math.isfinite(timeout) or timeout < 0):
             raise ValueError("timeout must be greater than or equal to zero")
         deadline = None if timeout is None else time.monotonic() + timeout
 
-        while not self._stream_deliveries:
-            if self._stopped.is_set():
-                return None
-            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
-            try:
-                self._parent.connection.drain_events(remaining)
-            except TimeoutError:
-                raise
-            except (amqp.exceptions.RecoverableConnectionError, OSError) as error:
-                if isinstance(error, socket.timeout):
-                    raise
-                self._parent._reconnect()
-            if (
-                deadline is not None
-                and time.monotonic() >= deadline
-                and not self._stream_deliveries
-            ):
+        while True:
+            while not self._stream_deliveries:
+                if self._stopped.is_set():
+                    return None
+                self._parent._drain_events(deadline=deadline, stop_event=self._stopped)
+                if (
+                    deadline is not None
+                    and time.monotonic() >= deadline
+                    and not self._stream_deliveries
+                ):
+                    raise TimeoutError()
+
+            delivery = self._stream_deliveries.popleft()
+            message = self._parent._convert_delivery(delivery, self, profile="stream")
+            if message is not None:
+                STREAM_FRAME_AGE.labels(self._exchange, self._group).observe(
+                    max(0.0, now() - message.created_at)
+                )
+                return message
+            if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError()
 
-        delivery = self._stream_deliveries.popleft()
-        message = WireV1.from_amqp_message(delivery, acknowledgeable=True)
-        MESSAGES_RECEIVED.labels(self._exchange, message.topic, "stream").inc()
-        RECEIVED_BYTES.labels(self._exchange, message.topic, "stream").inc(len(message.body))
-        STREAM_FRAME_AGE.labels(self._exchange, self._group).observe(
-            max(0.0, now() - message.created_at)
-        )
-        return message
+    def run(
+        self, callback: Callable[[Message], object], *, poll_during_callback: bool = False,
+    ) -> None:
+        """Process sequentially in callback threads and settle on the run thread.
 
-    def run(self, callback):
+        Opt-in polling keeps the connection active during slow callbacks. With
+        polling enabled, callbacks must use a separate Channel for AMQP I/O and
+        leave ack/reject to run(); stop() may be called from any thread.
+        """
+        if not self._run_lock.acquire(blocking=False):
+            raise RuntimeError("StreamSubscription.run is already active")
+        try:
+            if self._closed:
+                raise RuntimeError("Subscription is closed")
+            if self._callback_thread is not None and self._callback_thread.is_alive():
+                raise RuntimeError("Previous stream callback is still running")
+            self._run(callback, poll_during_callback=poll_during_callback)
+        finally:
+            self._run_lock.release()
+
+    def _run(self, callback, *, poll_during_callback):
         if not callable(callback):
             raise TypeError("stream callback must be callable")
         self._stopped.clear()
@@ -258,9 +365,15 @@ class StreamSubscription(Subscription):
                     finally:
                         current_completed.set()
 
-                Thread(target=invoke_callback, daemon=True).start()
+                self._callback_thread = Thread(target=invoke_callback, daemon=True)
+                self._callback_thread.start()
                 shutdown_deadline = None
                 while not completed.wait(0.1):
+                    if poll_during_callback:
+                        try:
+                            self._parent._drain_events(deadline=time.monotonic() + 0.1)
+                        except TimeoutError:
+                            pass
                     if self._stopped.is_set() and shutdown_deadline is None:
                         shutdown_deadline = time.monotonic() + STREAM_SHUTDOWN_TIMEOUT_SECONDS
                     if shutdown_deadline is not None and time.monotonic() >= shutdown_deadline:
@@ -272,6 +385,7 @@ class StreamSubscription(Subscription):
                         )
                         break
                 else:
+                    self._callback_thread.join()
                     error = outcome.get("error")
                     if error is None:
                         self._settle(message)

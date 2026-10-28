@@ -1,5 +1,7 @@
 import os
 
+import pytest
+
 from is_wire.core import Channel, Message, Subscription, Tracer
 from is_wire.core.tracing.propagation import TextFormatPropagator
 
@@ -49,6 +51,7 @@ def test_extraction():
     assert context.span_id == 'ef81a2f9c261473d'
 
 
+@pytest.mark.integration
 def test_propagation():
     topic = "span_test"
     channel = Channel(uri=URI, exchange=EXCHANGE)

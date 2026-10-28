@@ -10,22 +10,34 @@ Antes de publicar, o workflow verifica se a tag corresponde à versão em `pypro
 
 ## Publicar uma nova versão
 
-Atualize `version` em `pyproject.toml`, por exemplo para `2.0.3`. Revise o `CHANGELOG.md`, execute os testes e envie a branch principal:
+Atualize `version` em `pyproject.toml` e o registro do pacote local em `uv.lock`.
+Por exemplo, a release 3.0.0 inclui a mudança incompatível de `unsubscribe()`
+em filas nomeadas. Revise `CHANGELOG.md`, `MIGRATION.md` e os arquivos que serão
+incluídos, execute os testes e envie a branch principal:
 
 ```bash
-git add pyproject.toml CHANGELOG.md
-git commit -m "release: v2.0.3"
+git add pyproject.toml uv.lock MANIFEST.in CHANGELOG.md README.md MIGRATION.md COMPATIBILITY.md \
+  AGENTS.md src tests scripts .github/workflows/main.yml
+git commit -m "release: v3.0.0"
 git push origin main
 ```
 
 Em seguida, crie uma tag com a mesma versão:
 
 ```bash
-git tag v2.0.3
-git push origin v2.0.3
+git tag v3.0.0
+git push origin v3.0.0
 ```
 
-O GitHub Actions publicará automaticamente a distribuição `is-wire-sea==2.0.3` no PyPI.
+O GitHub Actions publicará automaticamente a distribuição `is-wire-sea==3.0.0` no PyPI.
+
+Gere os pacotes em um diretório vazio para não misturar artefatos de versões
+anteriores. Valide o wheel e o sdist antes de enviar a tag:
+
+```bash
+python -m build --outdir dist/3.0.0
+twine check --strict dist/3.0.0/*
+```
 
 ## Trusted Publisher
 

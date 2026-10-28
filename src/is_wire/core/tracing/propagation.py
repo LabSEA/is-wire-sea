@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from string import hexdigits
 
 
 @dataclass(frozen=True)
@@ -27,10 +28,17 @@ class TextFormatPropagator:
     def from_carrier(cls, carrier):
         if cls.trace_id_key not in carrier or cls.span_id_key not in carrier:
             return None
+        trace_id = str(carrier[cls.trace_id_key]).lower()
+        span_id = str(carrier[cls.span_id_key]).lower()
+        if not _valid_id(trace_id, (16, 32)) or not _valid_id(span_id, (16,)):
+            return None
         return TracingContext(
-            trace_id=str(carrier[cls.trace_id_key]).lower(),
-            span_id=str(carrier[cls.span_id_key]).lower(),
-            sampled=str(carrier.get(cls.sampled_key, "1")) != "0",
+            trace_id=trace_id,
+            span_id=span_id,
+            sampled=(
+                str(carrier.get(cls.flags_key, "0")) == "1"
+                or str(carrier.get(cls.sampled_key, "1")).lower() not in {"0", "false"}
+            ),
         )
 
     @classmethod
@@ -74,3 +82,10 @@ class TextFormatPropagator:
             )
 
         raise TypeError("span_or_context must expose tracing identifiers")
+
+
+def _valid_id(value, widths):
+    return (
+        len(value) in widths and all(character in hexdigits for character in value)
+        and int(value, 16) != 0
+    )
