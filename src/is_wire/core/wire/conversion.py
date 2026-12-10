@@ -78,7 +78,10 @@ class WireV1:
             message.timeout = int(properties["expiration"]) / 1000.0
 
         if properties.get("timestamp") is not None:
-            message.created_at = properties["timestamp"] / 1000.0
+            timestamp = properties["timestamp"]
+            if not isfinite(timestamp) or not 0 <= timestamp < 2**64:
+                raise ValueError("timestamp must fit the AMQP uint64 millisecond range")
+            message.created_at = timestamp / 1000.0
 
         if properties.get("application_headers") is not None:
             headers = dict(properties["application_headers"])

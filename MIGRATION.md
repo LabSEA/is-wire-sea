@@ -43,6 +43,11 @@ interceptor. O construtor genérico `Tracer(exporter=...)` usa
 `SimpleSpanProcessor`; para exportação agrupada ao Zipkin, use a integração
 abaixo.
 
+O modo `TracingInterceptor(exporter=...)` mantém um provider próprio durante
+a vida do interceptor. Encerre-o com `interceptor.shutdown()` após parar as
+chamadas. O modo `tracing=...` usa o provider compartilhado do chamador e não
+assume seu encerramento.
+
 ```python
 from is_wire.core import ZipkinTracing
 from is_wire.rpc import TracingInterceptor

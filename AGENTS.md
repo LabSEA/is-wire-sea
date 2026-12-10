@@ -9,6 +9,7 @@
 
 - `src/is_wire/core/channel.py`: conexão, publicação, consumo e reconexão.
 - `src/is_wire/core/subscription.py`: filas, bindings e streaming por grupo.
+- `src/is_wire/core/synchronized.py`: lotes sincronizados pelo timestamp das mensagens.
 - `src/is_wire/core/message.py` e `core/wire/`: serialização e formato wire.
 - `src/is_wire/core/tracing/`: propagação B3, OpenTelemetry e Zipkin.
 - `src/is_wire/core/tracing/commtrace.py`: cliente opcional JSON/UDP para horários
@@ -67,6 +68,9 @@ integração passou quando só foram executados testes sem broker.
   `close()` é a operação para encerrar apenas o consumidor local.
 - Stream usa canal AMQP dedicado, ack manual, prefetch 1, TTL de dois segundos
   e um frame pendente por grupo. Não transfira delivery tags para outro canal.
+- `SyncedSubscription` usa uma fila privada com auto-ack em um `Channel`
+  dedicado. Separe a janela monotônica de coleta, a diferença entre timestamps
+  de origem e o filtro opcional de idade, que exige relógio local sincronizado.
 - O callback de stream pode continuar vivo depois do período de encerramento.
   Polling durante callback exige que seu I/O use outra conexão.
 - Preserve os fixtures wire, os códigos de status e o suporte a B3 de 64/128 bits,

@@ -40,6 +40,8 @@ class Subscription:
         queue_arguments=None,
         _amqp_channel=None,
     ):
+        if channel._closed or channel.connection is None or channel._channel is None:
+            raise ConnectionError("RabbitMQ connection is closed or unavailable")
         self._parent = channel
         self._closed = False
         self._owns_channel = _amqp_channel is not None
@@ -57,7 +59,16 @@ class Subscription:
         self._on_message = self._enqueue
         self._channel = _amqp_channel or channel._channel
         self._channel.auto_decode = False
-        self._declare()
+        try:
+            self._declare()
+        except BaseException:
+            # A consume/declaration timeout can leave a live broker consumer
+            # before this object is registered. Drop the connection rather
+            # than leak a consumer that cannot participate in recovery.
+            self._closed = True
+            self._clear_deliveries()
+            channel._collect_connection()
+            raise
         channel._register_subscription(self)
 
     def _declare(self):
@@ -92,7 +103,7 @@ class Subscription:
             )
 
     def _restore(self, channel):
-        self._deliveries.clear()
+        self._clear_deliveries()
         self._channel = channel
         if self._anonymous:
             # Exclusive queues belong to their original connection. RabbitMQ
@@ -102,6 +113,9 @@ class Subscription:
             # with the old connection.
             self._name = consumer_id()
         self._declare()
+
+    def _clear_deliveries(self):
+        self._deliveries.clear()
 
     def _enqueue(self, delivery):
         self._deliveries.append(delivery)
@@ -187,7 +201,7 @@ class Subscription:
             # consumer cannot keep receiving messages after unregistering.
             self._parent._collect_connection()
         finally:
-            self._deliveries.clear()
+            self._clear_deliveries()
             self._parent._unregister_subscription(self)
 
     def __enter__(self):
@@ -220,11 +234,18 @@ class StreamSubscription(Subscription):
     def __init__(self, channel, group):
         if not isinstance(group, str) or not group.strip():
             raise ValueError("stream group must be a non-empty string")
+        if channel._closed or channel.connection is None or channel._channel is None:
+            raise ConnectionError("RabbitMQ connection is closed or unavailable")
         self._group = group.strip()
         self._stream_deliveries = deque()
         self._stopped = Event()
         self._run_lock = threading.Lock()
         self._callback_thread = None
+        try:
+            amqp_channel = channel.connection.channel()
+        except BaseException:
+            channel._collect_connection()
+            raise
         super().__init__(
             channel,
             name=f"is-wire.stream.{self._group}",
@@ -236,7 +257,7 @@ class StreamSubscription(Subscription):
                 "x-max-length": 1,
                 "x-overflow": "drop-head",
             },
-            _amqp_channel=channel.connection.channel(),
+            _amqp_channel=amqp_channel,
         )
 
     def _declare(self):
@@ -244,10 +265,14 @@ class StreamSubscription(Subscription):
         super()._declare()
 
     def _restore(self, channel):
-        self._stream_deliveries.clear()
+        self._clear_deliveries()
         self._channel = self._parent.connection.channel()
         self._channel.auto_decode = False
         self._declare()
+
+    def _clear_deliveries(self):
+        super()._clear_deliveries()
+        self._stream_deliveries.clear()
 
     @property
     def group(self):

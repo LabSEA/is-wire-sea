@@ -80,7 +80,7 @@ class ServiceProvider:
             raise RuntimeError(why) from error
 
         reply, timeouted = service(message)
-        if reply.has_topic() and not timeouted:
+        if reply.has_topic() and not timeouted and not message.deadline_exceeded():
             self._channel.publish(reply)
         message.ack()
 

@@ -77,3 +77,71 @@ def test_span_records_an_exception_once_and_restores_context():
     exported, = exporter.get_finished_spans()
     assert exported.status.status_code == trace.StatusCode.ERROR
     assert len(exported.events) == 1
+
+
+def test_rpc_interceptor_reuses_provider_across_calls(monkeypatch):
+    from unittest.mock import Mock
+
+    from is_wire.core import Message, Status, StatusCode
+    from is_wire.core.tracing import tracer as module
+    from is_wire.rpc import TracingInterceptor
+    from is_wire.rpc.context import Context
+
+    exporter_module = pytest.importorskip("opentelemetry.sdk.trace.export.in_memory_span_exporter")
+    factory = Mock(wraps=module.TracerProvider)
+    monkeypatch.setattr(module, "TracerProvider", factory)
+    exporter = exporter_module.InMemorySpanExporter()
+    interceptor = TracingInterceptor(exporter=exporter)
+    tracers = []
+    try:
+        for index in range(10):
+            request = Message()
+            request.topic = "Service.Echo"
+            request.inject_tracing(TracingContext(f"{index + 1:032x}", "b" * 16))
+            reply = request.create_reply()
+            reply.status = Status(StatusCode.OK)
+            context = Context(request, reply)
+            interceptor.before_call(context)
+            tracers.append(context.addons["tracer"])
+            interceptor.after_call(context)
+        assert len(exporter.get_finished_spans()) == 10
+        assert factory.call_count == 1
+        for index, span in enumerate(exporter.get_finished_spans()):
+            assert span.context.trace_id == index + 1
+            assert span.parent.span_id == int("b" * 16, 16)
+    finally:
+        # Also clean up providers when running this regression against old code.
+        for tracer in tracers:
+            tracer.shutdown()
+        interceptor.shutdown()
+
+
+def test_rpc_tracing_failure_restores_ambient_context():
+    from unittest.mock import Mock
+
+    from opentelemetry import trace
+
+    from is_wire.core import Message, Status, StatusCode
+    from is_wire.rpc import TracingInterceptor
+    from is_wire.rpc.context import Context
+
+    exporter_module = pytest.importorskip("opentelemetry.sdk.trace.export.in_memory_span_exporter")
+    exporter = exporter_module.InMemorySpanExporter()
+    interceptor = TracingInterceptor(exporter=exporter)
+    request = Message()
+    request.topic = "Service.Echo"
+    reply = request.create_reply()
+    reply.status = Status(StatusCode.OK)
+    reply.inject_tracing = Mock(side_effect=ValueError("injection failed"))
+    context = Context(request, reply)
+    initial = trace.get_current_span().get_span_context()
+    interceptor.before_call(context)
+    try:
+        with pytest.raises(ValueError, match="injection failed"):
+            interceptor.after_call(context)
+        assert trace.get_current_span().get_span_context() == initial
+        assert len(exporter.get_finished_spans()) == 1
+    finally:
+        context.addons["tracer"].end_span()
+        context.addons["tracer"].shutdown()
+        interceptor.shutdown()

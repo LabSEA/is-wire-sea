@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 3.1.0 — 2026-12-10
+
+- Adiciona `SyncedSubscription` para reunir os frames mais recentes de tópicos
+  exatos em lotes por timestamp, com entregas parciais e filtro opcional de idade.
+  `low_latency=True` devolve o primeiro lote completo dentro da tolerância.
+  O extra `sync` habilita o leitor padrão de `Image.header.stamp`.
+- Libera buffers de subscriptions junto com conexões descartadas, impedindo que
+  um stream entregue frames e delivery tags do transporte anterior.
+- Coleta o transporte após falhas ambíguas de publicação, propagando o erro sem
+  repetir a mensagem; novas publicações falham até a recuperação pelo consumo.
+- Reutiliza um provider por TracingInterceptor, adiciona shutdown idempotente
+  para recursos próprios e restaura o contexto mesmo se a injeção B3 falhar.
+- Revalida deadlines RPC após interceptors e rejeita timestamps AMQP recebidos
+  fora do range uint64, incluindo valores não finitos.
+- Testa o exportador Zipkin real com coletor HTTP local e instala o extra zipkin
+  na matriz principal da CI.
+
 ## 3.0.0 — 2026-10-28
 
 - **Mudança incompatível de API:** `unsubscribe()` em filas nomeadas exige

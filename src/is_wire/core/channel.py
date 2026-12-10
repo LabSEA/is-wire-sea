@@ -113,6 +113,11 @@ class Channel:
         connection, self.connection = self.connection, None
         self._channel = None
         self._ready_subscriptions.clear()
+        # Buffered delivery tags belong to the discarded connection, too.
+        # In particular, a stream may consume its local buffer before polling
+        # and reconnecting. Never hand out those stale deliveries.
+        for subscription in self.subscriptions:
+            subscription._clear_deliveries()
         if connection is not None:
             try:
                 # No protocol round trip on a broken transport.
@@ -265,13 +270,17 @@ class Channel:
             channel=self._channel,
             **WireV1.to_amqp_properties(message),
         )
-        self._channel.basic_publish(
-            amqp_message,
-            exchange=self._exchange,
-            routing_key=routing_key,
-            immediate=False,
-            mandatory=False,
-        )
+        try:
+            self._channel.basic_publish(
+                amqp_message,
+                exchange=self._exchange,
+                routing_key=routing_key,
+                immediate=False,
+                mandatory=False,
+            )
+        except (amqp.exceptions.RecoverableConnectionError, OSError):
+            self._collect_connection()
+            raise
         MESSAGES_PUBLISHED.labels(self._exchange, routing_key, "standard").inc()
         PUBLISHED_BYTES.labels(self._exchange, routing_key, "standard").inc(len(message.body))
 
@@ -303,13 +312,17 @@ class Channel:
                 delivery_mode=1,
             ),
         )
-        self._channel.basic_publish(
-            amqp_message,
-            exchange=self._exchange,
-            routing_key=routing_key,
-            immediate=False,
-            mandatory=False,
-        )
+        try:
+            self._channel.basic_publish(
+                amqp_message,
+                exchange=self._exchange,
+                routing_key=routing_key,
+                immediate=False,
+                mandatory=False,
+            )
+        except (amqp.exceptions.RecoverableConnectionError, OSError):
+            self._collect_connection()
+            raise
         MESSAGES_PUBLISHED.labels(self._exchange, routing_key, "stream").inc()
         PUBLISHED_BYTES.labels(self._exchange, routing_key, "stream").inc(len(message.body))
 

@@ -125,11 +125,13 @@ def test_consume_services_heartbeats_across_idle_polls(channel, monkeypatch):
 
 
 def test_publish_failure_is_never_replayed(channel):
-    channel._channel.basic_publish.side_effect = ConnectionResetError()
+    original = channel._channel
+    connection = channel.connection
+    original.basic_publish.side_effect = ConnectionResetError()
     with pytest.raises(ConnectionResetError):
         channel.publish(Message(b"uncertain"), topic="Event")
-    assert channel._channel.basic_publish.call_count == 1
-    channel.connection.connect.assert_called_once()
+    assert original.basic_publish.call_count == 1
+    connection.connect.assert_called_once()
 
 
 def test_subscription_close_cancels_unregisters_and_requeues_buffered_messages(channel):

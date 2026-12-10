@@ -112,6 +112,65 @@ para o loop e use um `Channel` separado, criado na thread do callback, para
 publicar resultados. O default preserva o agendamento existente. `stop()` pode
 ser chamado de outra thread; `close()` deve ser chamado pelo dono do I/O.
 
+### Consumo sincronizado de tópicos
+
+`SyncedSubscription` usa uma fila privada normal com auto-ack. Use um `Channel`
+dedicado e reutilize a assinatura entre lotes. Os publicadores podem continuar
+usando `publish_stream()`.
+
+```shell
+python -m pip install 'is-wire-sea[sync]'
+```
+
+```python
+from is_wire.core import Channel, SyncedSubscription
+
+with Channel("amqp://guest:guest@localhost:5672") as channel:
+    with SyncedSubscription(channel, ["Camera.1.Frame", "Camera.2.Frame"]) as sync:
+        batch = sync.consume(window_ms=70, max_skew_ms=70)
+        if batch is not None:
+            for frame in batch:
+                print(frame.topic, len(frame.body))
+```
+
+O timestamp padrão vem de `Image.header.stamp`, dentro do Protobuf. Entram na
+seleção imagens com um timestamp válido marcado como `TIMESTAMP_SOURCE_CAMERA`.
+Imagens sem timestamp ou carimbadas pelo gateway são ignoradas. Para outro
+schema ou outra fonte, passe `timestamp_ns=funcao` ao criar a assinatura. A
+função recebe um `Message` e retorna nanossegundos Unix, ou `None` para ignorar
+a mensagem. Um leitor próprio dispensa o extra `sync`.
+
+- `window_ms` mede a janela de coleta com o relógio monotônico da máquina
+  consumidora. Por padrão, a chamada usa toda a janela para encontrar os frames
+  mais recentes. Operações de I/O e a leitura do timestamp podem ultrapassá-la.
+- `max_skew_ms` limita a diferença entre o timestamp mais antigo e o mais novo
+  do lote. Assume o valor de `window_ms` quando omitido. A seleção mantém a
+  mensagem de maior timestamp de cada tópico e usa a mais nova como referência.
+  A lista pode ser parcial, segue a ordem dos tópicos informados e vira `None`
+  quando nenhuma mensagem se qualifica. Essa comparação exige uma base de tempo
+  comum entre as fontes das mensagens.
+- `low_latency=True` devolve o primeiro lote completo que atende a `max_skew_ms`
+  e, se definido, a `max_age_ms`. Se esse lote não se formar, a chamada espera
+  até o fim da janela e pode devolver um lote parcial ou `None`. O retorno
+  antecipado pode deixar frames mais recentes para a próxima chamada. O modo
+  padrão é `low_latency=False`.
+- `max_age_ms` é opcional e vem desativado. Ao avaliar o lote, calcula a idade
+  como **hora Unix da máquina consumidora menos o timestamp da mensagem**.
+  A máquina consumidora precisa estar sincronizada com o relógio que gerou o
+  timestamp, por exemplo via NTP. Um relógio adiantado pode descartar frames
+  válidos como antigos. Um relógio atrasado pode subestimar a idade. Timestamps
+  no futuro também são descartados quando o filtro está ativo. O relógio do
+  RabbitMQ fica fora das duas comparações.
+
+A fila normal pode acumular mensagens se a aplicação ficar para trás. Uma
+mensagem já na fila pode entrar no próximo lote, e `max_age_ms` filtra depois que
+ela chega ao consumidor. O limite de diferença entre timestamps continua
+valendo com o filtro de idade desligado.
+
+No checkout, `python scripts/consume_synced.py Camera.1.Frame Camera.2.Frame`
+mostra um lote. Acrescente `--low-latency` para habilitar o retorno antecipado.
+A opção `--message-timestamp` explicita o padrão do script.
+
 ## Protobuf
 
 ```python
@@ -163,6 +222,8 @@ da resposta pelo broker. Falhas entre processamento e ack podem reentregar a
 requisição, e uma resposta pode se perder mesmo após o ack. Os handlers devem
 ser idempotentes; a semântica atual não é exactly-once e não garante entrega
 persistente da resposta após reinício do broker.
+O deadline é reavaliado antes da publicação, incluindo o tempo dos interceptors;
+ele não interrompe um handler em execução nem uma publicação já iniciada.
 
 ## OpenTelemetry
 
@@ -214,6 +275,12 @@ with frame_tracer.span("camera.frame") as span:
 # Libere os spans enfileirados durante o encerramento normal do processo.
 tracing.shutdown()
 ```
+
+`TracingInterceptor(exporter=...)` também reutiliza um único provider, mas usa
+exportação síncrona com `SimpleSpanProcessor`. Nesse modo, chame
+`interceptor.shutdown()` após encerrar as chamadas RPC para liberar o provider
+e seu exporter. `shutdown()` é idempotente. Com `tracing=tracing`, o provider
+continua pertencendo ao chamador e é encerrado por `tracing.shutdown()`.
 
 Não associe corpos de imagem, credenciais, URLs de câmeras ou identificadores sem limite aos spans. Use uma proporção de amostragem menor que um para vídeo contínuo e defina `1.0` apenas em sessões curtas de diagnóstico. Consumidores continuam o trace do produtor com `message.extract_tracing()`.
 
@@ -308,6 +375,13 @@ Os timeouts do py-amqp são por operação: DNS e múltiplos frames do handshake
 podem ultrapassar o orçamento, portanto não são deadlines rígidos de tempo real.
 `close(timeout=5.0)` limita a espera de I/O do encerramento e sempre coleta o
 transporte local. Erros permanentes de autenticação/certificado são propagados.
+Uma falha de I/O ao publicar descarta a conexão e seus buffers locais; o erro é
+propagado e o resultado da publicação continua incerto. `consume()` pode
+restaurar a conexão e as subscriptions; publicar novamente antes disso falha
+com `ConnectionError`. Para processos somente publicadores, crie outro Channel
+e decida na aplicação como lidar com a publicação incerta. Frames locais da
+conexão descartada não são entregues depois; entregas manuais podem ser
+reencaminhadas pelo broker.
 
 ```python
 channel = Channel(

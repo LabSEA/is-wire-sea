@@ -91,3 +91,23 @@ def test_invalid_service_contract_does_not_allocate_a_subscription(provider):
     with pytest.raises(TypeError):
         provider.delegate("Service", None, Struct, Struct)
     assert provider._subscriptions == []
+
+
+def test_deadline_expiring_in_after_interceptor_suppresses_reply(provider, monkeypatch):
+    message = request()
+    message.created_at = 100
+    message.timeout = 1
+    clock = [100.5]
+    monkeypatch.setattr("is_wire.core.message.now", lambda: clock[0])
+    provider.add_interceptor(SimpleNamespace(
+        before_call=lambda context: None,
+        after_call=lambda context: clock.__setitem__(0, 102),
+    ))
+    provider._services["consumer"] = provider.wrap(lambda arg, context: arg, Struct, Struct)
+    provider._channel = MagicMock()
+    message.ack = MagicMock()
+
+    provider.serve(message)
+
+    provider._channel.publish.assert_not_called()
+    message.ack.assert_called_once()

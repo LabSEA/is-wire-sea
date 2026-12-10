@@ -122,3 +122,27 @@ def test_closed_provider_rejects_new_tracers():
 
     with pytest.raises(RuntimeError, match="closed"):
         tracing.tracer()
+
+
+def test_interceptor_shutdown_preserves_borrowed_provider():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    tracing = SimpleNamespace(shutdown=Mock())
+    interceptor = TracingInterceptor(tracing=tracing)
+    interceptor.shutdown()
+    interceptor.shutdown()
+    tracing.shutdown.assert_not_called()
+    with pytest.raises(RuntimeError, match="closed"):
+        interceptor.before_call(None)
+
+
+def test_interceptor_shutdown_closes_owned_exporter_once():
+    from unittest.mock import Mock
+
+    exporter = exporter_module.InMemorySpanExporter()
+    exporter.shutdown = Mock(wraps=exporter.shutdown)
+    interceptor = TracingInterceptor(exporter=exporter)
+    interceptor.shutdown()
+    interceptor.shutdown()
+    exporter.shutdown.assert_called_once()
