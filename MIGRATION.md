@@ -1,6 +1,13 @@
-# Migrando para is-wire-sea 3.0
+# Migração do is-wire-sea
 
-## Atualizando da série 2.x
+## Atualizando da versão 3.1 para a 3.2
+
+`SyncedSubscription` aceita `Image.header.stamp` válido de qualquer fonte por
+padrão, incluindo o timestamp de recebimento no gateway. Aplicações que exigem
+o timestamp de captura da câmera devem passar `require_camera_timestamp=True`
+ao criar a assinatura. O extra `sync` instala `is-msgs-sea>=1.4.0`.
+
+## Atualizando da série 2.x para a 3.0
 
 A versão 3.0 torna explícita a remoção de bindings de filas compartilhadas.
 Substitua `subscription.unsubscribe(topic)` por

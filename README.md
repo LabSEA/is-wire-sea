@@ -123,22 +123,62 @@ python -m pip install 'is-wire-sea[sync]'
 ```
 
 ```python
+from is_msgs.image_pb2 import Image
+
 from is_wire.core import Channel, SyncedSubscription
 
+topics = [f"Camera.{i}.Frame" for i in range(1, 5)]
+
 with Channel("amqp://guest:guest@localhost:5672") as channel:
-    with SyncedSubscription(channel, ["Camera.1.Frame", "Camera.2.Frame"]) as sync:
-        batch = sync.consume(window_ms=70, max_skew_ms=70)
+    with SyncedSubscription(channel, topics, schemas=dict.fromkeys(topics, Image)) as sync:
+        batch = sync.consume_batch(
+            window_ms=100, max_skew_ms=80, low_latency=True, require_all=True
+        )
         if batch is not None:
-            for frame in batch:
-                print(frame.topic, len(frame.body))
+            images = batch.to_images()
+            print(len(images.images), batch.skew_ms)
 ```
 
-O timestamp padrão vem de `Image.header.stamp`, dentro do Protobuf. Entram na
-seleção imagens com um timestamp válido marcado como `TIMESTAMP_SOURCE_CAMERA`.
-Imagens sem timestamp ou carimbadas pelo gateway são ignoradas. Para outro
-schema ou outra fonte, passe `timestamp_ns=funcao` ao criar a assinatura. A
-função recebe um `Message` e retorna nanossegundos Unix, ou `None` para ignorar
-a mensagem. Um leitor próprio dispensa o extra `sync`.
+`consume_batch()` retorna um `SyncedBatch` com `messages_by_topic`,
+`timestamps_ns_by_topic`, `missing_topics`, `skew_ms` e `complete`. Os mapas e
+os tópicos ausentes seguem a ordem informada à assinatura. `consume()` continua
+disponível para quem quer uma lista de mensagens. Ambos retornam `None` quando
+nenhum lote se qualifica.
+
+`batch.to_images()` aceita lotes cujas mensagens selecionadas são do tipo `Image`.
+O `Images` resultante preserva os headers, as sequências e as fontes de timestamp
+individuais. Seu `header.stamp` recebe o maior timestamp presente nas imagens.
+Passe `sequence=` para atribuir uma sequência ao lote e `frame_id=` se as
+imagens compartilharem um referencial. O extra `sync` instala `is-msgs-sea`
+1.4.0 ou superior, que fornece `Images`.
+
+Sem `schemas`, o leitor assume `Image` em todos os tópicos. Para misturar tipos,
+passe a classe Protobuf correspondente a cada tópico. O leitor extrai
+`header.stamp` de cada classe configurada e ignora mensagens sem um timestamp
+válido. Por exemplo, para agrupar uma imagem e detecções pelo timestamp:
+
+```python
+from is_msgs.image_pb2 import Image, ObjectAnnotations
+
+from is_wire.core import Channel, SyncedSubscription
+
+schemas = {
+    "Camera.1.Frame": Image,
+    "Camera.1.Detections": ObjectAnnotations,
+}
+with Channel("amqp://guest:guest@localhost:5672") as channel:
+    with SyncedSubscription(channel, list(schemas), schemas=schemas) as sync:
+        batch = sync.consume_batch(window_ms=100, max_skew_ms=20)
+```
+
+Por padrão, o leitor aceita qualquer `Image` com `header.stamp` válido,
+inclusive imagens com o horário atribuído pelo gateway. Use
+`require_camera_timestamp=True` para aceitar apenas imagens marcadas com
+`TIMESTAMP_SOURCE_CAMERA`.
+Para um timestamp fora de `header.stamp`, passe `timestamp_ns=funcao`. A função
+prevalece sobre o leitor por schema, recebe um `Message` e retorna nanossegundos
+Unix ou `None` para ignorar a mensagem. Um leitor próprio ou schemas Protobuf
+que você já tem permitem usar a assinatura sem instalar o extra `sync`.
 
 - `window_ms` mede a janela de coleta com o relógio monotônico da máquina
   consumidora. Por padrão, a chamada usa toda a janela para encontrar os frames
@@ -154,6 +194,9 @@ a mensagem. Um leitor próprio dispensa o extra `sync`.
   até o fim da janela e pode devolver um lote parcial ou `None`. O retorno
   antecipado pode deixar frames mais recentes para a próxima chamada. O modo
   padrão é `low_latency=False`.
+- `require_all=True` exige que todos os tópicos estejam no lote. Se algum
+  ficar de fora ao fim da janela, a chamada retorna `None`. Por padrão o
+  consumo aceita lotes parciais.
 - `max_age_ms` é opcional e vem desativado. Ao avaliar o lote, calcula a idade
   como **hora Unix da máquina consumidora menos o timestamp da mensagem**.
   A máquina consumidora precisa estar sincronizada com o relógio que gerou o
@@ -170,6 +213,7 @@ valendo com o filtro de idade desligado.
 No checkout, `python scripts/consume_synced.py Camera.1.Frame Camera.2.Frame`
 mostra um lote. Acrescente `--low-latency` para habilitar o retorno antecipado.
 A opção `--message-timestamp` explicita o padrão do script.
+Use `--require-camera-timestamp` para exigir timestamps de captura da câmera.
 
 ## Protobuf
 

@@ -2,7 +2,7 @@ from is_wire.core.channel import Channel
 from is_wire.core.logger import Logger
 from is_wire.core.message import Message
 from is_wire.core.subscription import StreamSubscription, Subscription
-from is_wire.core.synchronized import SyncedSubscription
+from is_wire.core.synchronized import SyncedBatch, SyncedSubscription
 from is_wire.core.tracing.commtrace import CommTraceClient
 from is_wire.core.tracing.tracer import Tracer
 from is_wire.core.tracing.zipkin import ZipkinTracing
@@ -15,6 +15,7 @@ __all__ = [
     "Subscription",
     "StreamSubscription",
     "SyncedSubscription",
+    "SyncedBatch",
     "Message",
     "Logger",
     "now",

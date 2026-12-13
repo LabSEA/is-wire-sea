@@ -29,6 +29,11 @@ def main() -> None:
         help="usa o timestamp do payload (padrão)",
     )
     source.add_argument("--envelope-timestamp", action="store_true", help="usa Message.created_at")
+    source.add_argument(
+        "--require-camera-timestamp",
+        action="store_true",
+        help="exige timestamp de captura da câmera no payload",
+    )
     parser.set_defaults(envelope_timestamp=False)
     args = parser.parse_args()
 
@@ -38,7 +43,12 @@ def main() -> None:
     timestamp_ns = envelope_timestamp if args.envelope_timestamp else None
     with (
         Channel(args.uri) as channel,
-        SyncedSubscription(channel, args.topics, timestamp_ns=timestamp_ns) as subscription,
+        SyncedSubscription(
+            channel,
+            args.topics,
+            timestamp_ns=timestamp_ns,
+            require_camera_timestamp=args.require_camera_timestamp,
+        ) as subscription,
     ):
         batch = subscription.consume(
             args.window_ms,

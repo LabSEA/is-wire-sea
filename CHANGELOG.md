@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 3.2.0 — 2026-12-13
+
+- Permite configurar schemas Protobuf por tópico no `SyncedSubscription` e
+  sincronizar tipos diferentes por `header.stamp`.
+- Aceita por padrão timestamps válidos de qualquer fonte em `Image`.
+  Use `require_camera_timestamp=True` para exigir timestamps de captura,
+  como fazia o leitor padrão da 3.1.
+- Adiciona `consume_batch()` com mensagens e timestamps por tópico, tópicos
+  ausentes e desvio do lote. `consume()` e `consume_batch()` aceitam
+  `require_all=True` para exigir um lote completo.
+- Adiciona `SyncedBatch.to_images()` para montar `Images` preservando os
+  metadados individuais. O extra `sync` passa a exigir `is-msgs-sea>=1.4.0`.
+
 ## 3.1.0 — 2026-12-10
 
 - Adiciona `SyncedSubscription` para reunir os frames mais recentes de tópicos

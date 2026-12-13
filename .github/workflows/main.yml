@@ -36,7 +36,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install '.[dev,tracing,zipkin]'
+      - run: python -m pip install '.[dev,sync,tracing,zipkin]'
       - run: pytest --cov=is_wire
       - run: ruff check src tests
 
